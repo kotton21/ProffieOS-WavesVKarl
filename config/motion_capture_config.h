@@ -67,6 +67,7 @@ extern bool  g_sent_flash;
 extern bool  g_awaiting_reply;
 extern bool  g_sync_flash;
 extern bool  g_sync_exit_flash;
+extern bool  g_calibrated_flash;
 extern bool  g_post_playback;
 extern float g_tilt_color_r;
 extern float g_tilt_color_g;
@@ -112,6 +113,14 @@ public:
   int calculate(BladeBase*) { return g_sync_exit_flash ? 32768 : 0; }
 };
 
+// Single white pulse after IMU calibration completes
+class CalibratedFlashF {
+public:
+  void run(BladeBase*) {}
+  int getInteger(int)       { return g_calibrated_flash ? 32768 : 0; }
+  int calculate(BladeBase*) { return g_calibrated_flash ? 32768 : 0; }
+};
+
 // Maps g_tilt_color_r/g/b directional components to a blade color
 // Red=left, Blue=right, Green=forward, Yellow(R+G)=backward; blends for diagonal tilts
 class TiltDirectionalColorStyle {
@@ -150,6 +159,8 @@ using MainStyle = Layers<
   Pulsing<Rgb<255,200,120>, Rgb<128,100,60>, 3000>,
   // Directional tilt color (Red/Blue/Green/Yellow) fades in as tilt magnitude increases
   AlphaL<TiltDirectionalColorStyle, TiltMagnitudeF>,
+  // Single white pulse after IMU calibration completes
+  AlphaL<Pulsing<White, Black, 400>, CalibratedFlashF>,
   // Fast white pulse after playback completes — signals device is ready to generate a new message
   AlphaL<Pulsing<White, Black, 700>, ReadyToRecordF>,
   // Slow white pulse while waiting for the other board to reply

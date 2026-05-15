@@ -21,6 +21,7 @@ bool g_sent_flash     = false;  // true for 2s after transmission — drives rap
 bool g_awaiting_reply = false;  // true while MC_AWAITING_REPLY — drives slow white pulse layer
 bool g_sync_flash      = false;  // true for 450ms when entering sync mode — drives green entry flash
 bool g_sync_exit_flash = false;  // true for 450ms when exiting sync mode — drives yellow exit flash
+bool g_calibrated_flash = false;  // true for a short white pulse after IMU calibration completes
 // Speed (deg/s) replayed from stored samples
 float g_playback_speed = 0.0f;
 bool  g_in_playback    = false;
@@ -92,6 +93,7 @@ public:
   uint32_t sent_flash_end_ms_   = 0;  // millis() at which g_sent_flash clears
   uint32_t sync_flash_end_ms_      = 0;  // millis() at which g_sync_flash clears (entry)
   uint32_t sync_exit_flash_end_ms_ = 0;  // millis() at which g_sync_exit_flash clears (exit)
+  uint32_t calibration_flash_end_ms_ = 0;  // millis() at which g_calibrated_flash clears
   uint32_t waiting_start_ms_    = 0;  // when MC_AWAIT_PICKUP or MC_AWAITING_REPLY was entered
   uint32_t last_sd_sound_time_  = 0;  // last time an SD swing sound was triggered
   uint32_t first_motion_time_   = 0;  // debounce: when sustained motion above RECORD_MIN_SPEED began
@@ -198,6 +200,7 @@ public:
     // Second tilt axis: perpendicular to both home_gravity_ and tilt_axis_
     tilt_axis2_       = NormVec3(home_gravity_.cross(tilt_axis_));
     calibrated_       = true;
+    calibration_flash_end_ms_ = millis() + 400;
     cal_accel_sum_    = Vec3(0.0f);
     cal_sample_count_ = 0;
     idle_still_start_ = 0;
@@ -574,6 +577,7 @@ public:
 
     g_sync_flash      = (now < sync_flash_end_ms_);
     g_sync_exit_flash = (now < sync_exit_flash_end_ms_);
+    g_calibrated_flash = (now < calibration_flash_end_ms_);
 
     // SD card swing sound: actively triggered when moving, direction-mapped.
     // Uses PlayPolyphonic to bypass ProffieOS's swing event system (which requires fast motion).
