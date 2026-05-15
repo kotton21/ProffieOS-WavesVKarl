@@ -33,9 +33,8 @@ public:
     }
   }
 
-  int getInteger(int led) {
-    return value_;
-  }
+  int getInteger(int led) { return value_; }
+  int calculate(BladeBase* blade) { return value_; }
 
 private:
   PONUA SVFWrapper<F> f_;
