@@ -91,7 +91,8 @@ public:
   static constexpr uint32_t MOTION_DEBOUNCE_MS    = 400;            // sustained motion required to trigger recording/playback
   static constexpr uint32_t SYNC_HOLD_MS           = 3000;           // sustained vigorous motion to toggle sync mode
   static constexpr uint32_t CALIBRATION_SETTLE_MS  = 5000;           // stationary this long (once at startup) → lock home orientation
-  static constexpr float    ACCEL_FILTER_ALPHA      = 0.15f;          // low-pass weight for orientation smoothing
+  static constexpr float    ACCEL_FILTER_ALPHA      = 0.01f;          // low-pass weight for orientation smoothing
+  static constexpr float    SWING_SPEED_FILTER_ALPHA = 0.05f;         // low-pass weight for swing speed smoothing
   static constexpr float    TILT_SENSITIVITY        = 0.4f;           // tilt magnitude (0..1) at which full response is reached (~24°)
   static constexpr float    STATIONARY_THRESHOLD   = 10.0f;          // deg/s — below this = stationary
   static constexpr float    MIN_SWING_SPEED        = 30.0f;          // deg/s — note generation threshold
@@ -127,6 +128,7 @@ public:
 
   // Orientation calibration
   Vec3     filtered_accel_   = {0.0f, 0.0f, 1.0f}; // low-pass filtered accelerometer
+  float    filtered_swing_speed_ = 0.0f;            // low-pass filtered swing speed
   Vec3     home_gravity_     = {0.0f, 0.0f, 1.0f}; // gravity direction at calibrated home position
   Vec3     tilt_axis_        = {1.0f, 0.0f, 0.0f}; // first axis perpendicular to home_gravity_ (drives Red↔Blue color)
   Vec3     tilt_axis2_       = {0.0f, 1.0f, 0.0f}; // second axis perpendicular to both (combined for magnitude)
@@ -182,6 +184,7 @@ public:
     motion_sample_count = 0;
     auto_on_done_     = false;
     filtered_accel_   = Vec3(0.0f, 0.0f, 1.0f);
+    filtered_swing_speed_ = 0.0f;
     cal_accel_sum_    = Vec3(0.0f);
     cal_sample_count_ = 0;
     idle_still_start_ = 0;
@@ -190,11 +193,11 @@ public:
   }
 
   bool IsMoving() {
-    return fusor.swing_speed() > MIN_SWING_SPEED;
+    return filtered_swing_speed_ > MIN_SWING_SPEED;
   }
 
   bool IsStationary() {
-    return fusor.swing_speed() < STATIONARY_THRESHOLD;
+    return filtered_swing_speed_ < STATIONARY_THRESHOLD;
   }
 
   Vec3 NormVec3(const Vec3& v) {
@@ -205,6 +208,13 @@ public:
   void UpdateFilteredAccel() {
     Vec3 a = fusor.accel();
     filtered_accel_ = filtered_accel_ * (1.0f - ACCEL_FILTER_ALPHA) + a * ACCEL_FILTER_ALPHA;
+  }
+
+  void UpdateFilteredSwingSpeed() {
+    float s = fusor.swing_speed();
+    filtered_swing_speed_ =
+      filtered_swing_speed_ * (1.0f - SWING_SPEED_FILTER_ALPHA) +
+      s * SWING_SPEED_FILTER_ALPHA;
   }
 
   void CommitCalibration() {
@@ -625,6 +635,7 @@ public:
     uint32_t now = millis();
 
     UpdateFilteredAccel();
+    UpdateFilteredSwingSpeed();
     // During playback, tilt globals are set from stored accel in PlaybackLoop() instead
     if (state != MC_PLAYBACK) UpdateTiltState();
 
@@ -740,7 +751,7 @@ public:
 
         if (!sync_mode_) {
           // Debounce: require RECORD_MIN_SPEED sustained for MOTION_DEBOUNCE_MS
-          if (fusor.swing_speed() > RECORD_MIN_SPEED) {
+          if (filtered_swing_speed_ > RECORD_MIN_SPEED) {
             if (first_motion_time_ == 0) first_motion_time_ = now;
             else if (now - first_motion_time_ >= MOTION_DEBOUNCE_MS) {
               first_motion_time_ = 0;
@@ -819,7 +830,7 @@ public:
           break;
         }
         // Debounce: require RECORD_MIN_SPEED sustained for MOTION_DEBOUNCE_MS to start playback
-        if (fusor.swing_speed() > RECORD_MIN_SPEED) {
+        if (filtered_swing_speed_ > RECORD_MIN_SPEED) {
           if (first_motion_time_ == 0) first_motion_time_ = now;
           else if (now - first_motion_time_ >= MOTION_DEBOUNCE_MS) {
             STDOUT.println("Picked up — starting playback");
