@@ -625,22 +625,20 @@ public:
 
     switch (state) {
       case MC_IDLE:
-        // One-time startup calibration: find first 5-second window of stillness and lock home orientation
+        // One-time startup calibration: instead of waiting for a long stillness
+        // window, accumulate samples for 1 second after startup and then
+        // commit calibration. This forces an initial calibration quickly.
         if (!calibrated_) {
-          if (IsStationary()) {
-            if (idle_still_start_ == 0) {
-              idle_still_start_ = now;
-              cal_accel_sum_    = Vec3(0.0f);
-              cal_sample_count_ = 0;
-            }
-            cal_accel_sum_ += fusor.accel();
-            cal_sample_count_++;
-            if (now - idle_still_start_ >= CALIBRATION_SETTLE_MS)
-              CommitCalibration();  // sets calibrated_ = true, never runs again
-          } else {
-            idle_still_start_ = 0;
+          if (idle_still_start_ == 0) {
+            idle_still_start_ = now;
             cal_accel_sum_    = Vec3(0.0f);
             cal_sample_count_ = 0;
+          }
+          cal_accel_sum_ += fusor.accel();
+          cal_sample_count_++;
+          // Force calibration after 3 seconds (3000 ms)
+          if (now - idle_still_start_ >= 3000) {
+            CommitCalibration();  // sets calibrated_ = true, never runs again
           }
         }
 
