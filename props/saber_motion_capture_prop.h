@@ -65,6 +65,21 @@ public:
 
   const char* name() override { return "MotionCapture"; }
 
+  void SetState(MotionCaptureState newState) {
+    if (state == newState) return;
+    state = newState;
+    switch (state) {
+      case MC_IDLE:          STDOUT.println("State -> MC_IDLE"); break;
+      case MC_RECORDING:     STDOUT.println("State -> MC_RECORDING"); break;
+      case MC_WAITING_DOCK:  STDOUT.println("State -> MC_WAITING_DOCK"); break;
+      case MC_TRANSMITTING:  STDOUT.println("State -> MC_TRANSMITTING"); break;
+      case MC_RECEIVING:     STDOUT.println("State -> MC_RECEIVING"); break;
+      case MC_AWAIT_PICKUP:  STDOUT.println("State -> MC_AWAIT_PICKUP"); break;
+      case MC_PLAYBACK:      STDOUT.println("State -> MC_PLAYBACK"); break;
+      case MC_AWAITING_REPLY:STDOUT.println("State -> MC_AWAITING_REPLY"); break;
+    }
+  }
+
   static constexpr size_t   MOTION_BUFFER_SIZE   = 1500;           // 30s at 50Hz
   static constexpr uint32_t SAMPLE_INTERVAL_MS   = 20;             // 50Hz
   static constexpr uint32_t DOCK_SETTLE_MS        = 3000;           // stationary this long → transmit
@@ -204,7 +219,7 @@ public:
     cal_accel_sum_    = Vec3(0.0f);
     cal_sample_count_ = 0;
     idle_still_start_ = 0;
-    STDOUT.println("Orientation calibrated");
+    STDOUT.println("Orientation finished calibration");
   }
 
   // Compute directional tilt color components and magnitude from current filtered accel.
@@ -239,7 +254,7 @@ public:
   void StartRecording() {
     if (state != MC_IDLE) return;
     g_post_playback = false;
-    state = MC_RECORDING;
+    SetState(MC_RECORDING);
     motion_sample_count  = 0;
     recording_start_time = millis();
     last_sample_time     = recording_start_time;
@@ -278,10 +293,10 @@ public:
     STDOUT.println(" samples");
     if (motion_sample_count > 0) {
       dock_start_time_ = millis();
-      state = MC_WAITING_DOCK;
+      SetState(MC_WAITING_DOCK);
       STDOUT.println("Motion Capture: Waiting for dock stability...");
     } else {
-      state = MC_IDLE;
+      SetState(MC_IDLE);
     }
   }
 
@@ -292,7 +307,7 @@ public:
       return;
     }
 
-    state = MC_TRANSMITTING;
+    SetState(MC_TRANSMITTING);
     STDOUT.println("Motion Capture: Transmitting to ESP32...");
 
     auto sendPkt = [&](uint8_t type, const uint8_t* data, uint16_t len) {
@@ -343,7 +358,7 @@ public:
 
     sent_flash_end_ms_ = millis() + 2000;
     waiting_start_ms_  = millis();
-    state = MC_AWAITING_REPLY;
+    SetState(MC_AWAITING_REPLY);
   }
 
   bool auto_on_done_ = false;
@@ -402,7 +417,7 @@ public:
       case 0x07:  // PKT_START_RECEIVE
         motion_sample_count = 0;
         waiting_start_ms_   = millis();
-        state = MC_RECEIVING;
+        SetState(MC_RECEIVING);
         STDOUT.println("Receive: incoming motion data");
         break;
 
@@ -428,7 +443,7 @@ public:
         playback_index_   = 0;
         waiting_start_ms_ = millis();
         g_await_pickup    = true;
-        state = MC_AWAIT_PICKUP;
+        SetState(MC_AWAIT_PICKUP);
         break;
     }
   }
@@ -443,7 +458,7 @@ public:
       g_post_playback    = true;
       first_motion_time_ = 0;
       idle_still_start_  = 0;
-      state = MC_IDLE;
+      SetState(MC_IDLE);
       return;
     }
 
@@ -562,7 +577,7 @@ public:
         g_awaiting_reply          = false;
         first_motion_time_        = 0;
         motion_sample_count       = 0;  // discard any motion buffered during the flip
-        state                     = MC_IDLE;
+        SetState(MC_IDLE);
         idle_still_start_         = 0;
         if (sync_mode_) {
           sync_flash_end_ms_      = now + 450;  // 3 green pulses — entered sync
@@ -662,7 +677,7 @@ public:
       case MC_WAITING_DOCK:
         if (IsMoving()) {
           STDOUT.println("Motion Capture: Picked up again — resuming recording");
-          state = MC_RECORDING;
+          SetState(MC_RECORDING);
           last_motion_time_ = millis();
         } else if (millis() - dock_start_time_ >= DOCK_SETTLE_MS) {
           TransmitMotionData();
@@ -677,7 +692,7 @@ public:
           STDOUT.println("Receive timed out — resetting");
           motion_sample_count = 0;
           idle_still_start_   = 0;
-          state = MC_IDLE;
+          SetState(MC_IDLE);
         }
         break;
 
@@ -688,7 +703,7 @@ public:
           g_await_pickup     = false;
           first_motion_time_ = 0;
           idle_still_start_  = 0;
-          state = MC_IDLE;
+          SetState(MC_IDLE);
           break;
         }
         // Debounce: require RECORD_MIN_SPEED sustained for MOTION_DEBOUNCE_MS to start playback
@@ -699,7 +714,7 @@ public:
             g_await_pickup     = false;
             playback_start_ms_ = millis();
             first_motion_time_ = 0;
-            state = MC_PLAYBACK;
+            SetState(MC_PLAYBACK);
           }
         } else {
           first_motion_time_ = 0;
@@ -716,7 +731,7 @@ public:
           g_sent_flash      = false;
           g_awaiting_reply  = false;
           idle_still_start_ = 0;
-          state = MC_IDLE;
+          SetState(MC_IDLE);
         }
         break;
     }
