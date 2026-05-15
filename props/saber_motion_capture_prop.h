@@ -87,6 +87,7 @@ public:
   static constexpr uint32_t MAX_RECORDING_MS      = 30000;          // safety cap
   static constexpr uint32_t REPLY_TIMEOUT_MS      = 60 * 1000;     // 1 minute → reset to IDLE
   static constexpr uint32_t RECEIVE_TIMEOUT_MS    = 30 * 1000;     // 30 seconds → reset if no end packet
+  static constexpr uint32_t TRANSMIT_TIMEOUT_MS   = 10 * 1000;     // 10 seconds → abort stalled transmit
   static constexpr uint32_t MOTION_DEBOUNCE_MS    = 400;            // sustained motion required to trigger recording/playback
   static constexpr uint32_t SYNC_HOLD_MS           = 3000;           // sustained vigorous motion to toggle sync mode
   static constexpr uint32_t CALIBRATION_SETTLE_MS  = 5000;           // stationary this long (once at startup) → lock home orientation
@@ -110,6 +111,13 @@ public:
   uint32_t sync_exit_flash_end_ms_ = 0;  // millis() at which g_sync_exit_flash clears (exit)
   uint32_t calibration_flash_end_ms_ = 0;  // millis() at which g_calibrated_flash clears
   uint32_t waiting_start_ms_    = 0;  // when MC_AWAIT_PICKUP or MC_AWAITING_REPLY was entered
+  uint32_t transmit_start_ms_   = 0;  // millis() when current transmission began
+  uint32_t transmit_stage_      = 0;  // 0=start, 1=data, 2=end, 3=done
+  size_t   transmit_sample_index_ = 0; // next sample index for the current data packet
+  uint16_t transmit_packet_offset_ = 0; // bytes already written from current packet
+  uint16_t transmit_packet_len_    = 0; // total bytes in current packet buffer
+  uint8_t  transmit_packet_buf_[70] = {}; // packet currently being transmitted
+  bool     transmit_preamble_pending_ = false; // send legacy 0xFF before each packet
   uint32_t last_sd_sound_time_  = 0;  // last time an SD swing sound was triggered
   uint32_t first_motion_time_   = 0;  // debounce: when sustained motion above RECORD_MIN_SPEED began
   uint32_t sync_trigger_start_  = 0;  // when continuous vigorous motion began for sync toggle
@@ -300,45 +308,48 @@ public:
     }
   }
 
-  // Transmit motion data via UART to ESP32
-  void TransmitMotionData() {
-    if (motion_sample_count == 0) {
-      STDOUT.println("Motion Capture: No data to transmit");
+  void ResetTransmitState() {
+    transmit_start_ms_     = 0;
+    transmit_stage_        = 0;
+    transmit_sample_index_ = 0;
+    transmit_packet_offset_ = 0;
+    transmit_packet_len_   = 0;
+    transmit_preamble_pending_ = false;
+  }
+
+  void PrepareTransmitPacket() {
+    if (transmit_stage_ == 0) {
+      // Start packet: number of samples
+      memset(transmit_packet_buf_, 0, sizeof(transmit_packet_buf_));
+      transmit_packet_buf_[0] = 0xAA;
+      transmit_packet_buf_[1] = 0x01;
+      transmit_packet_buf_[2] = 2;
+      transmit_packet_buf_[3] = 0;
+      transmit_packet_buf_[4] = (uint8_t)(motion_sample_count & 0xFF);
+      transmit_packet_buf_[5] = (uint8_t)(motion_sample_count >> 8);
+      uint8_t cs = transmit_packet_buf_[1] ^ transmit_packet_buf_[2] ^ transmit_packet_buf_[3] ^ transmit_packet_buf_[4] ^ transmit_packet_buf_[5];
+      transmit_packet_buf_[68] = cs;
+      transmit_packet_buf_[69] = 0x55;
+      transmit_packet_len_ = 70;
+      transmit_packet_offset_ = 0;
+      transmit_preamble_pending_ = true;
       return;
     }
 
-    SetState(MC_TRANSMITTING);
-    STDOUT.println("Motion Capture: Transmitting to ESP32...");
+    if (transmit_stage_ == 1) {
+      if (transmit_sample_index_ >= motion_sample_count) {
+        transmit_stage_ = 2;
+        PrepareTransmitPacket();
+        return;
+      }
 
-    auto sendPkt = [&](uint8_t type, const uint8_t* data, uint16_t len) {
-      uint8_t buf[70] = {};
-      buf[0] = 0xAA;
-      buf[1] = type;
-      buf[2] = (uint8_t)(len & 0xFF);
-      buf[3] = (uint8_t)(len >> 8);
-      if (data && len) memcpy(buf + 4, data, len < 64 ? len : 64);
-      uint8_t cs = buf[1] ^ buf[2] ^ buf[3];
-      for (uint16_t i = 0; i < len && i < 64; i++) cs ^= buf[4 + i];
-      buf[68] = cs;
-      buf[69] = 0x55;
-      Serial3.write((uint8_t)0xFF);  delay(2);
-      Serial3.write(buf,      32);   delay(5);
-      Serial3.write(buf + 32, 32);   delay(5);
-      Serial3.write(buf + 64,  6);   delay(5);
-      while (Serial3.available()) Serial3.read();
-    };
-
-    uint8_t startPayload[2] = {
-      (uint8_t)(motion_sample_count & 0xFF),
-      (uint8_t)(motion_sample_count >> 8)
-    };
-    sendPkt(0x01, startPayload, 2);
-
-    uint8_t payload[56];
-    for (size_t i = 0; i < motion_sample_count; i += 4) {
+      memset(transmit_packet_buf_, 0, sizeof(transmit_packet_buf_));
+      transmit_packet_buf_[0] = 0xAA;
+      transmit_packet_buf_[1] = 0x02;
       uint16_t plen = 0;
-      for (int j = 0; j < 4 && (i + j) < motion_sample_count; j++) {
-        MotionPacket& p = motion_buffer[i + j];
+      uint8_t* payload = transmit_packet_buf_ + 4;
+      for (size_t i = transmit_sample_index_; i < motion_sample_count && i < transmit_sample_index_ + 4; i++) {
+        MotionPacket& p = motion_buffer[i];
         payload[plen++] = (uint8_t)(p.accel_x >> 8);   payload[plen++] = (uint8_t)(p.accel_x);
         payload[plen++] = (uint8_t)(p.accel_y >> 8);   payload[plen++] = (uint8_t)(p.accel_y);
         payload[plen++] = (uint8_t)(p.accel_z >> 8);   payload[plen++] = (uint8_t)(p.accel_z);
@@ -347,18 +358,103 @@ public:
         payload[plen++] = (uint8_t)(p.gyro_z  >> 8);   payload[plen++] = (uint8_t)(p.gyro_z);
         payload[plen++] = (uint8_t)(p.timestamp >> 8); payload[plen++] = (uint8_t)(p.timestamp);
       }
-      sendPkt(0x02, payload, plen);
+      transmit_packet_buf_[2] = (uint8_t)(plen & 0xFF);
+      transmit_packet_buf_[3] = (uint8_t)(plen >> 8);
+      uint8_t cs = transmit_packet_buf_[1] ^ transmit_packet_buf_[2] ^ transmit_packet_buf_[3];
+      for (uint16_t i = 0; i < plen; i++) cs ^= payload[i];
+      transmit_packet_buf_[68] = cs;
+      transmit_packet_buf_[69] = 0x55;
+      transmit_packet_len_ = 70;
+      transmit_packet_offset_ = 0;
+      transmit_preamble_pending_ = true;
+      return;
     }
 
-    sendPkt(0x03, nullptr, 0);
+    if (transmit_stage_ == 2) {
+      memset(transmit_packet_buf_, 0, sizeof(transmit_packet_buf_));
+      transmit_packet_buf_[0] = 0xAA;
+      transmit_packet_buf_[1] = 0x03;
+      transmit_packet_buf_[2] = 0;
+      transmit_packet_buf_[3] = 0;
+      uint8_t cs = transmit_packet_buf_[1] ^ transmit_packet_buf_[2] ^ transmit_packet_buf_[3];
+      transmit_packet_buf_[68] = cs;
+      transmit_packet_buf_[69] = 0x55;
+      transmit_packet_len_ = 70;
+      transmit_packet_offset_ = 0;
+      transmit_preamble_pending_ = true;
+      return;
+    }
 
-    STDOUT.print("Motion Capture: Transmitted ");
-    STDOUT.print(motion_sample_count);
-    STDOUT.println(" samples");
+    transmit_packet_len_ = 0;
+  }
 
-    sent_flash_end_ms_ = millis() + 2000;
-    waiting_start_ms_  = millis();
-    SetState(MC_AWAITING_REPLY);
+  bool SendTransmitPacketChunk() {
+    if (transmit_packet_len_ == 0) {
+      PrepareTransmitPacket();
+      if (transmit_packet_len_ == 0) return false;
+    }
+
+    if (transmit_preamble_pending_) {
+      if (Serial3.availableForWrite() == 0) return false;
+      size_t written = Serial3.write((uint8_t)0xFF);
+      if (written == 0) return false;
+      transmit_preamble_pending_ = false;
+      return true;
+    }
+
+    size_t remaining = transmit_packet_len_ - transmit_packet_offset_;
+    if (remaining == 0) return false;
+
+    size_t chunk = remaining;
+    size_t avail = Serial3.availableForWrite();
+    if (avail == 0) return false;
+    if (chunk > avail) chunk = avail;
+    if (chunk > 32) chunk = 32;
+
+    size_t written = Serial3.write(transmit_packet_buf_ + transmit_packet_offset_, chunk);
+    if (written == 0) return false;
+    transmit_packet_offset_ += (uint16_t)written;
+
+    if (transmit_packet_offset_ < transmit_packet_len_) return true;
+
+    if (transmit_stage_ == 0) {
+      transmit_stage_ = 1;
+      transmit_sample_index_ = 0;
+      transmit_packet_len_ = 0;
+      transmit_packet_offset_ = 0;
+      return true;
+    }
+
+    if (transmit_stage_ == 1) {
+      transmit_sample_index_ += 4;
+      transmit_packet_len_ = 0;
+      transmit_packet_offset_ = 0;
+      if (transmit_sample_index_ >= motion_sample_count) {
+        transmit_stage_ = 2;
+      }
+      return true;
+    }
+
+    if (transmit_stage_ == 2) {
+      transmit_stage_ = 3;
+      transmit_packet_len_ = 0;
+      transmit_packet_offset_ = 0;
+      return true;
+    }
+
+    return true;
+  }
+
+  void TransmitMotionData() {
+    if (motion_sample_count == 0) {
+      STDOUT.println("Motion Capture: No data to transmit");
+      return;
+    }
+
+    ResetTransmitState();
+    transmit_start_ms_ = millis();
+    SetState(MC_TRANSMITTING);
+    STDOUT.println("Motion Capture: Transmitting to ESP32...");
   }
 
   bool auto_on_done_ = false;
@@ -683,6 +779,24 @@ public:
         break;
 
       case MC_TRANSMITTING:
+        if (millis() - transmit_start_ms_ >= TRANSMIT_TIMEOUT_MS) {
+          STDOUT.println("Transmit timed out — resetting");
+          ResetTransmitState();
+          motion_sample_count = 0;
+          idle_still_start_   = 0;
+          SetState(MC_IDLE);
+          break;
+        }
+
+        if (transmit_stage_ == 3) {
+          sent_flash_end_ms_ = millis() + 2000;
+          waiting_start_ms_  = millis();
+          ResetTransmitState();
+          SetState(MC_AWAITING_REPLY);
+          break;
+        }
+
+        SendTransmitPacketChunk();
         break;
 
       case MC_RECEIVING:
