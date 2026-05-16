@@ -88,6 +88,8 @@ public:
   static constexpr uint32_t REPLY_TIMEOUT_MS      = 60 * 1000;     // 1 minute → reset to IDLE
   static constexpr uint32_t RECEIVE_TIMEOUT_MS    = 30 * 1000;     // 30 seconds → reset if no end packet
   static constexpr uint32_t TRANSMIT_TIMEOUT_MS   = 10 * 1000;     // 10 seconds → abort stalled transmit
+  static constexpr uint32_t TX_PREAMBLE_DELAY_MS  = 2;              // legacy gap after the 0xFF preamble
+  static constexpr uint32_t TX_CHUNK_DELAY_MS     = 5;              // legacy gap between UART frame chunks
   static constexpr uint32_t MOTION_DEBOUNCE_MS    = 400;            // sustained motion required to trigger recording/playback
   static constexpr uint32_t SYNC_HOLD_MS           = 3000;           // sustained vigorous motion to toggle sync mode
   static constexpr uint32_t CALIBRATION_SETTLE_MS  = 5000;           // stationary this long (once at startup) → lock home orientation
@@ -119,6 +121,7 @@ public:
   uint16_t transmit_packet_len_    = 0; // total bytes in current packet buffer
   uint8_t  transmit_packet_buf_[70] = {}; // packet currently being transmitted
   bool     transmit_preamble_pending_ = false; // send legacy 0xFF before each packet
+  uint32_t transmit_next_write_ms_ = 0; // nonblocking pacing for legacy UART gaps
   uint32_t last_sd_sound_time_  = 0;  // last time an SD swing sound was triggered
   uint32_t first_motion_time_   = 0;  // debounce: when sustained motion above RECORD_MIN_SPEED began
   uint32_t sync_trigger_start_  = 0;  // when continuous vigorous motion began for sync toggle
@@ -325,6 +328,7 @@ public:
     transmit_packet_offset_ = 0;
     transmit_packet_len_   = 0;
     transmit_preamble_pending_ = false;
+    transmit_next_write_ms_ = 0;
   }
 
   void PrepareTransmitPacket() {
@@ -399,6 +403,8 @@ public:
   }
 
   bool SendTransmitPacketChunk() {
+    if (transmit_next_write_ms_ != 0 && (int32_t)(millis() - transmit_next_write_ms_) < 0) return false;
+
     if (transmit_packet_len_ == 0) {
       PrepareTransmitPacket();
       if (transmit_packet_len_ == 0) return false;
@@ -409,6 +415,7 @@ public:
       size_t written = Serial3.write((uint8_t)0xFF);
       if (written == 0) return false;
       transmit_preamble_pending_ = false;
+      transmit_next_write_ms_ = millis() + TX_PREAMBLE_DELAY_MS;
       return true;
     }
 
@@ -424,6 +431,7 @@ public:
     size_t written = Serial3.write(transmit_packet_buf_ + transmit_packet_offset_, chunk);
     if (written == 0) return false;
     transmit_packet_offset_ += (uint16_t)written;
+    transmit_next_write_ms_ = millis() + TX_CHUNK_DELAY_MS;
 
     if (transmit_packet_offset_ < transmit_packet_len_) return true;
 
